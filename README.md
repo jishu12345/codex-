@@ -17,14 +17,31 @@
 
 ### 方式二 · 安装成 Codex 插件
 
-在 Windows 上使用支持 `plugin` 命令的 Codex CLI。
+#### 用 Codex 桌面界面安装
+
+1. 在 Windows 版 Codex 打开「插件」，选择「添加插件市场」。
+2. 按下表逐项填写。
+
+| 界面字段 | 填写内容 |
+| --- | --- |
+| 来源 | `jishu12345/codex-`（保留末尾的 `-`） |
+| Git 引用 | `main` |
+| 稀疏路径 | 留空 |
+
+「来源」只填仓库名，也可以使用 Git URL `https://github.com/jishu12345/codex-.git`。下方的 `codex plugin …` 命令请在 PowerShell 运行。若界面提示 `invalid marketplace source format`，先检查「来源」里是否粘贴了整段命令。
+
+3. 点击「添加市场」，在插件页切换到「纪术的 Codex 插件」，找到「Codex 龙娘额度挂件」并安装。
+
+#### 用 PowerShell 安装
+
+打开 Windows PowerShell，在支持 `plugin` 命令的 Codex CLI 中逐行执行。
 
 ```powershell
 codex plugin marketplace add jishu12345/codex- --ref main
 codex plugin add codex-quota-dragon@jishu-codex
 ```
 
-也可以下载[完整仓库 ZIP](https://github.com/jishu12345/codex-/archive/refs/heads/main.zip)，解压后在 Codex 桌面端打开该目录，从「纪术的 Codex 插件」市场安装。找不到市场时可重启 Codex。
+也可以下载[完整仓库 ZIP](https://github.com/jishu12345/codex-/archive/refs/heads/main.zip)，解压后把包含 `.agents/plugins/marketplace.json` 的仓库根目录填到「来源」。从「纪术的 Codex 插件」市场安装。
 
 安装后，如果希望随 Codex 会话自动启动挂件，打开 `/hooks`，检查并信任 `codex-quota-dragon` 的 `SessionStart` 钩子，再打开或恢复一个会话。按需启动时可直接双击解压目录中的 `plugins/codex-quota-dragon/bin/CodexQuotaWidget.exe`。两种入口共享单实例。
 
