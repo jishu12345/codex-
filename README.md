@@ -41,7 +41,15 @@ codex plugin marketplace add jishu12345/codex- --ref main
 codex plugin add codex-quota-dragon@jishu-codex
 ```
 
-也可以下载[完整仓库 ZIP](https://github.com/jishu12345/codex-/archive/refs/heads/main.zip)，解压后把包含 `.agents/plugins/marketplace.json` 的仓库根目录填到「来源」。从「纪术的 Codex 插件」市场安装。
+#### GitHub 连接超时时，从 ZIP 本地安装
+
+如果添加市场时 `git clone` 报 `Failed to connect to github.com`，可以在另一台能访问 GitHub 的电脑上下载[完整仓库 ZIP](https://github.com/jishu12345/codex-/archive/refs/heads/main.zip)，再把文件传到目标电脑。后续的本地安装无需连接 GitHub。
+
+1. 完整解压 ZIP，找到解压目录里同时包含 `.agents` 和 `plugins` 的仓库根目录。
+2. 打开「添加插件市场」，在「来源」填该目录的完整 Windows 路径，例如 `D:\Downloads\codex--main`。Git 引用和稀疏路径都留空。
+3. 点「添加市场」，在「纪术的 Codex 插件」里安装「Codex 龙娘额度挂件」。
+
+如果只想运行挂件，直接双击解压目录里的 `plugins/codex-quota-dragon/bin/CodexQuotaWidget.exe`。
 
 安装后，如果希望随 Codex 会话自动启动挂件，打开 `/hooks`，检查并信任 `codex-quota-dragon` 的 `SessionStart` 钩子，再打开或恢复一个会话。按需启动时可直接双击解压目录中的 `plugins/codex-quota-dragon/bin/CodexQuotaWidget.exe`。两种入口共享单实例。
 
