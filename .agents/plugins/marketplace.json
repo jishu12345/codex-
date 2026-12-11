@@ -1,0 +1,12 @@
+{
+  "name": "jishu-codex",
+  "interface": { "displayName": "纪术的 Codex 插件" },
+  "plugins": [
+    {
+      "name": "codex-quota-dragon",
+      "source": { "source": "local", "path": "./plugins/codex-quota-dragon" },
+      "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
+      "category": "Productivity"
+    }
+  ]
+}

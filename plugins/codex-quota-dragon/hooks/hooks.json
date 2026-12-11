@@ -1,0 +1,18 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "exit 0",
+            "commandWindows": "powershell.exe -NoProfile -NonInteractive -Command \"& (Join-Path ([Environment]::GetEnvironmentVariable('PLUGIN_ROOT')) 'bin/CodexQuotaWidget.exe') --plugin-start\"",
+            "timeout": 5,
+            "statusMessage": "启动龙娘额度挂件"
+          }
+        ]
+      }
+    ]
+  }
+}

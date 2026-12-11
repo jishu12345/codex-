@@ -1,0 +1,23 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "codex-quota-dragon",
+  "version": "1.0.0",
+  "description": "在 Windows Codex 窗口旁显示订阅额度的龙娘挂件",
+  "author": { "name": "jishu12345", "url": "https://github.com/jishu12345" },
+  "repository": "https://github.com/jishu12345/codex-",
+  "keywords": ["codex", "windows", "quota", "desktop-widget"],
+  "extensions": {
+    "com.openai": {
+      "hooks": "./hooks/hooks.json",
+      "interface": {
+        "displayName": "Codex 龙娘额度挂件",
+        "shortDescription": "Windows 桌面龙娘和 Codex 剩余额度",
+        "longDescription": "跟随 Codex 窗口显示订阅额度，支持气泡、表情、独立预警线和本地长回复提醒。",
+        "developerName": "jishu12345",
+        "category": "Productivity",
+        "brandColor": "#7654A9",
+        "logo": "./assets/character.png"
+      }
+    }
+  }
+}
