@@ -869,7 +869,7 @@ sealed class Widget : Form
     };
     static readonly string[][] StickerGroups =
     {
-        new string[0],
+        new[] { "sticker-stop.png" },
         new[] { "sticker-low.png", "sticker-dazed.png" },
         new[] { "sticker-empty.png", "sticker-closed.png", "sticker-dazed.png" }
     };
@@ -920,6 +920,7 @@ sealed class Widget : Form
     long tapStickerUntil;
     int tapCount;
     bool lastTapSticker;
+    int bubbleLift;
     bool muted;
     bool flipped;
     bool freePlacement;
@@ -1103,6 +1104,7 @@ sealed class Widget : Form
         banter.CheckedChanged += delegate
         {
             banterBubble = banter.Checked;
+            drawn = false;
             if (!banterBubble && quip != null) { quip = null; quipSticker = null; drawn = false; }
             ScheduleSave();
         };
@@ -1628,7 +1630,9 @@ sealed class Widget : Form
             Math.Max(area.Top, Math.Min(area.Bottom - h, homePosition.Y + visualOffset.Y)), w, h);
         bool exhausted = IsExhausted(snapshot, DateTimeOffset.Now);
         bool tapSticker = banterBubble && !floatingTask && now < tapStickerUntil;
-        bool redraw = !drawn || box.Size != placed.Size || animated != lastFrameMoving || lastExhausted != exhausted ||
+        int lift = Math.Min(box.Top - area.Top, DesiredLift(snapshot, zoom, tapSticker));
+        if (!bubbleOpen && now - bubbleAt < 400) lift = Math.Min(box.Top - area.Top, bubbleLift);
+        bool redraw = lift != bubbleLift || !drawn || box.Size != placed.Size || animated != lastFrameMoving || lastExhausted != exhausted ||
             tapSticker != lastTapSticker ||
             topmostLayer != topmost ||
             (animated && now - lastDrawAt >= 14) || (bubbleOpen && DateTime.UtcNow >= nextPaint);
@@ -1637,8 +1641,9 @@ sealed class Widget : Form
             if (!Visible) Show();
             using (Bitmap rendered = Render(snapshot, zoom, spring.Value(now), now - bubbleAt,
                 bubbleOpen, detailPage, floatingTask ? 0 : TurnAt(now), recoveryBubble, taskBubble, quip,
-                quipSticker, tapSticker))
-                Native.DrawLayer(Handle, box.Location, rendered);
+                quipSticker, tapSticker, lift))
+                Native.DrawLayer(Handle, new Point(box.Left, box.Top - lift), rendered);
+            bubbleLift = lift;
             drawn = true;
             lastFrameMoving = animated;
             lastExhausted = exhausted;
@@ -1649,7 +1654,7 @@ sealed class Widget : Form
         }
         else if (box.Location != placed.Location)
         {
-            Native.MoveLayer(Handle, box.Location);
+            Native.MoveLayer(Handle, new Point(box.Left, box.Top - bubbleLift));
             placed = box;
         }
         if (topmostLayer != topmost)
@@ -1702,6 +1707,7 @@ sealed class Widget : Form
             if (Capture) Capture = false;
             startReleaseAt = long.MaxValue;
             releaseSoundAt = long.MaxValue;
+            tapStickerUntil = 0;
             spring.Set(false, now);
             if (bubbleOpen) CloseBubble(now);
             Cursor = Cursors.Hand;
@@ -1814,7 +1820,8 @@ sealed class Widget : Form
     {
         long now = motion.ElapsedMilliseconds;
         var avatarPoint = new PointF((cursor.X - placed.Left) / zoom, (cursor.Y - placed.Top) / zoom);
-        if (delta == 0 || IsOverBubble(avatarPoint, now) || !CharacterHit(avatarPoint, now)) return false;
+        if (delta == 0 || IsOverBubble(new PointF(avatarPoint.X, avatarPoint.Y + bubbleLift / zoom), now) ||
+            !CharacterHit(avatarPoint, now)) return false;
 
         float visibleScale = zoom / dpiScale;
         float capacity = Math.Min(MaxScale, zoomLimit / dpiScale);
@@ -2105,7 +2112,7 @@ sealed class Widget : Form
         {
             detailPage = false;
             quip = ChooseQuip();
-            quipSticker = ChooseSticker(QuipBucket());
+            quipSticker = ChooseSticker(QuipBucket(snapshot));
             SetBubbleTimeout(now);
             drawn = false;
         }
@@ -2119,19 +2126,19 @@ sealed class Widget : Form
 
     string ChooseQuip()
     {
-        string[] lines = Quips[QuipBucket()];
+        string[] lines = Quips[QuipBucket(snapshot)];
         int choice = quipRandom.Next(lines.Length);
         if (lines[choice] == lastQuip) choice = (choice + 1) % lines.Length;
         lastQuip = lines[choice];
         return lastQuip;
     }
 
-    int QuipBucket()
+    internal static int QuipBucket(Snapshot usage)
     {
-        if (IsExhausted(snapshot, DateTimeOffset.Now)) return 2;
-        if (snapshot != null &&
-            ((snapshot.Primary != null && !snapshot.Primary.ResetPassed && snapshot.Primary.Remaining <= 25) ||
-             (snapshot.Secondary != null && !snapshot.Secondary.ResetPassed && snapshot.Secondary.Remaining <= 25)))
+        if (IsExhausted(usage, DateTimeOffset.Now)) return 2;
+        if (usage != null &&
+            ((usage.Primary != null && !usage.Primary.ResetPassed && usage.Primary.Remaining <= 40) ||
+             (usage.Secondary != null && !usage.Secondary.ResetPassed && usage.Secondary.Remaining <= 40)))
             return 1;
         return 0;
     }
@@ -2258,18 +2265,33 @@ sealed class Widget : Form
 
     Bitmap CurrentAvatar(Snapshot usage, bool tapped)
     {
-        if (bubbleOpen && shownCost != null && !detailPage && banterBubble &&
-            !IsExhausted(usage, DateTimeOffset.Now) && shownCost.Peak >= 3)
+        if (tapped) return Sticker("sticker-stop.png") ?? character;
+        int bucket = QuipBucket(usage);
+        if (bucket == 2) return Sprite(true);
+        if (!bubbleOpen || detailPage || !banterBubble || recoveryBubble != null || quip != null)
+            return character;
+        if (bucket == 1) return Sticker("sticker-low.png") ?? character;
+        if (shownCost != null && shownCost.Peak >= 3)
             return Sticker(shownCost.Peak >= 10 ? "sticker-dazed.png" :
                 shownCost.Peak >= 5 ? "sticker-stop.png" : "sticker-low.png") ?? character;
-        return (tapped ? Sticker("sticker-stop.png") : null) ?? Sprite(IsExhausted(usage, DateTimeOffset.Now));
+        return character;
+    }
+
+    int DesiredLift(Snapshot usage, float scale, bool tapped)
+    {
+        if (!bubbleOpen || recoveryBubble != null) return 0;
+        int bucket = QuipBucket(usage);
+        bool sticker = bucket == 2 || (banterBubble && (bucket == 1 || tapped ||
+            (shownCost != null && shownCost.Peak >= 3)));
+        return sticker ? (int)(106 * scale) : 0;
     }
 
     public Bitmap Render(Snapshot usage, float zoom, double squeeze, long bubbleAge, bool open,
         bool detail = false, float turn = 0, string restored = null, string finished = null, string banter = null,
-        string banterSticker = null, bool tapped = false)
+        string banterSticker = null, bool tapped = false, int lift = -1)
     {
-        var bitmap = new Bitmap((int)(WidthPx * zoom), (int)(BadgeHeight * zoom),
+        if (lift < 0) lift = DesiredLift(usage, zoom, tapped);
+        var bitmap = new Bitmap((int)(WidthPx * zoom), (int)(BadgeHeight * zoom) + lift,
             PixelFormat.Format32bppPArgb);
         using (Graphics g = Graphics.FromImage(bitmap))
         {
@@ -2278,7 +2300,10 @@ sealed class Widget : Form
             g.InterpolationMode = InterpolationMode.HighQualityBicubic;
             g.PixelOffsetMode = PixelOffsetMode.HighQuality;
             g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+            GraphicsState beforeAvatar = g.Save();
+            g.TranslateTransform(0, lift / zoom);
             DrawCharacter(g, CurrentAvatar(usage, tapped), squeeze, turn);
+            g.Restore(beforeAvatar);
             Bitmap expression = restored != null ? Sticker("sticker-recover.png") : Sticker(banterSticker);
             DrawBubble(g, usage, bubbleAge, open, detail, turn, restored, finished, banter, expression);
         }
