@@ -1324,7 +1324,7 @@ sealed class Widget : Form
         }
         int w = (int)(WidthPx * zoom);
         int h = (int)(BadgeHeight * zoom);
-        homePosition = new Point(area.Right - w - 9, area.Bottom - h - 12);
+        homePosition = new Point(area.Right - w, area.Bottom - h);
         Point visualOffset = floatingTask ? Point.Empty : OffsetAt(now);
         var box = new Rectangle(
             Math.Max(area.Left, Math.Min(area.Right - w, homePosition.X + visualOffset.X)),
@@ -1533,6 +1533,11 @@ sealed class Widget : Form
         offset = new Point(
             (int)Math.Round(cursor.X - avatarPoint.X * nextZoom) - nextHome.X,
             (int)Math.Round(cursor.Y - avatarPoint.Y * nextZoom) - nextHome.Y);
+        if (!freePlacement)
+        {
+            if (placed.Right == usableArea.Right) offset.X = 0;
+            if (placed.Bottom == usableArea.Bottom) offset.Y = 0;
+        }
         userScale = next;
         ScheduleSave();
         drawn = false;
@@ -2003,9 +2008,12 @@ sealed class Widget : Form
         float oblique = (float)Math.Abs(Math.Cos(Math.PI * turn));
         float width = 133 * (1 + 0.105f * squash) * (.18f + .82f * oblique);
         float height = 133f * sprite.Height / sprite.Width * (1 - 0.195f * squash);
-        const float Center = 189.5f;
-        float visualCenter = Center + (WidthPx - 2 * Center) * turn;
-        return new RectangleF(visualCenter - width / 2, 179 - height - lift, width, height);
+        // Leave room for the tilted top of the sprite while it is pressed.
+        float inset = Math.Max(0, squash) * 10;
+        float center = WidthPx - 66.5f - inset;
+        float visualCenter = center + (WidthPx - 2 * center) * turn;
+        float bottom = BadgeHeight - lift - Math.Max(0, squash) * 7;
+        return new RectangleF(visualCenter - width / 2, bottom - height, width, height);
     }
 
     static void DrawBubble(Graphics g, Snapshot usage, long age, bool open, bool detail, float turn, string restored,
