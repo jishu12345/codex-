@@ -546,7 +546,9 @@ sealed class QuotaReader
 sealed class WhaleAudio : IDisposable
 {
     readonly MediaPlayer original;
-    readonly SoundPlayer fallback;
+    readonly byte[] fallbackWave;
+    SoundPlayer fallback;
+    double fallbackVolume = -1;
     bool ready;
     public bool OriginalReady { get { return ready; } }
 
@@ -557,32 +559,75 @@ sealed class WhaleAudio : IDisposable
         {
             original = new MediaPlayer();
             original.MediaOpened += delegate { ready = true; };
+            original.MediaFailed += delegate { ready = false; };
             original.Open(new Uri(path));
         }
-        Stream resource = Assembly.GetExecutingAssembly().GetManifestResourceStream(wav);
-        if (resource != null)
+        using (Stream resource = Assembly.GetExecutingAssembly().GetManifestResourceStream(wav))
         {
-            fallback = new SoundPlayer(resource);
-            fallback.Load();
+            if (resource == null) return;
+            using (var bytes = new MemoryStream())
+            {
+                resource.CopyTo(bytes);
+                fallbackWave = bytes.ToArray();
+            }
         }
     }
 
-    public void Play(double volume)
+    public void Play(double volume, bool useOriginal)
     {
         if (volume <= 0) return;
-        if (ready)
+        if (useOriginal && ready)
         {
             original.Volume = volume;
             original.Position = TimeSpan.Zero;
             original.Play();
         }
-        else if (fallback != null) fallback.Play();
+        else if (fallbackWave != null)
+        {
+            if (fallbackVolume != volume)
+            {
+                DisposeFallback();
+                fallback = new SoundPlayer(new MemoryStream(ScaleWave(fallbackWave, volume), false));
+                fallback.Load();
+                fallbackVolume = volume;
+            }
+            fallback.Play();
+        }
+    }
+
+    internal static byte[] ScaleWave(byte[] wave, double volume)
+    {
+        // The bundled clips are PCM16 WAVs with a 44-byte header.
+        const int samples = 44;
+        if (volume >= 1 || wave.Length < samples || BitConverter.ToInt32(wave, 16) != 16 ||
+            BitConverter.ToUInt16(wave, 20) != 1 || BitConverter.ToUInt16(wave, 34) != 16 ||
+            Encoding.ASCII.GetString(wave, 36, 4) != "data") return wave;
+        int length = BitConverter.ToInt32(wave, 40);
+        if (length < 0 || length > wave.Length - samples || length % 2 != 0) return wave;
+        byte[] scaled = (byte[])wave.Clone();
+        for (int i = samples; i < samples + length; i += 2)
+        {
+            int sample = (int)Math.Round(BitConverter.ToInt16(wave, i) * volume);
+            scaled[i] = unchecked((byte)sample);
+            scaled[i + 1] = unchecked((byte)(sample >> 8));
+        }
+        return scaled;
+    }
+
+    void DisposeFallback()
+    {
+        if (fallback == null) return;
+        Stream stream = fallback.Stream;
+        fallback.Dispose();
+        stream.Dispose();
+        fallback = null;
+        fallbackVolume = -1;
     }
 
     public void Dispose()
     {
         if (original != null) original.Close();
-        if (fallback != null) { fallback.Stream.Dispose(); fallback.Dispose(); }
+        DisposeFallback();
     }
 }
 
@@ -593,9 +638,10 @@ sealed class WidgetPreferences
     public float Scale { get; set; }
     public bool Flipped { get; set; }
     public bool FreePlacement { get; set; }
+    public bool DesktopPinned { get; set; }
     public bool Muted { get; set; }
     public int Sound { get; set; }
-    public double Volume { get; set; }
+    public double? Volume { get; set; }
     public int HideAfter { get; set; }
     public bool ClickThroughPages { get; set; }
     public bool LowWarning { get; set; }
@@ -665,6 +711,7 @@ sealed class Widget : Form
     const int TurnMs = 245;
     const int QuotaHotKeyId = 1;
     const int HideHotKeyId = 2;
+    const int BuiltInSound = 2;
     const uint CtrlAltNoRepeat = 0x0002 | 0x0001 | 0x4000;
     const float MinScale = 0.65f;
     const float MaxScale = 1.8f;
@@ -727,6 +774,7 @@ sealed class Widget : Form
     bool muted;
     bool flipped;
     bool freePlacement;
+    bool desktopPinned;
     bool clickThroughPages;
     bool lowWarning;
     bool relaxMode;
@@ -748,6 +796,7 @@ sealed class Widget : Form
     HashSet<int> previousWarning;
     int bubbleStay = BubbleStayMs;
     int soundSet;
+    int gestureSound = BuiltInSound;
     double volume = 0.7;
     bool playRelease;
     long lastPressSound = -1000;
@@ -783,13 +832,14 @@ sealed class Widget : Form
     float dpiScale = 1;
     float zoomLimit;
     long saveAt = long.MaxValue;
-    readonly string preferencePath = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CodexQuotaWidget", "preferences.json");
+    readonly string preferencePath;
 
-    public Widget(QuotaReader source, bool desktop)
+    public Widget(QuotaReader source, bool desktop, string preferences = null)
     {
         this.source = source;
         this.desktop = desktop;
+        preferencePath = preferences ?? Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CodexQuotaWidget", "preferences.json");
         ReadPreferences();
         character = LoadSprite("character.png");
         Text = "Codex 额度挂件";
@@ -801,7 +851,7 @@ sealed class Widget : Form
         pressSounds = new[] { new WhaleAudio("Ya1.mp3", "press.wav"), new WhaleAudio("D1.mp3", "press.wav") };
         releaseSounds = new[] { new WhaleAudio("Ya2.mp3", "release.wav"), new WhaleAudio("D2.mp3", "release.wav") };
         actions.Items.Add("查看额度", null, delegate { ShowQuotaNow(); });
-        actions.Items.Add("刷新额度", null, delegate { ShowQuotaNow(); RefreshLiveQuota(); });
+        actions.Items.Add("刷新额度", null, delegate { ShowQuotaNow(); RefreshQuota(); RefreshLiveQuota(); });
         var copy = new ToolStripMenuItem("复制额度摘要");
         copy.Click += delegate { CopyQuotaSummary(copy); };
         actions.Items.Add(copy);
@@ -815,6 +865,7 @@ sealed class Widget : Form
             UpdateWidget();
         };
         actions.Items.Add(relax);
+        var placement = new ToolStripMenuItem("位置与大小");
         shortcutItem = new ToolStripMenuItem("快捷查看  Ctrl+Alt+Q")
         { CheckOnClick = true, Checked = quotaShortcut, Enabled = !desktop };
         shortcutItem.CheckedChanged += delegate
@@ -824,21 +875,49 @@ sealed class Widget : Form
             ScheduleSave();
             UpdateWidget();
         };
-        actions.Items.Add(shortcutItem);
+        var pin = new ToolStripMenuItem("桌面常驻") { CheckOnClick = true, Checked = desktopPinned, Enabled = !desktop };
+        pin.CheckedChanged += delegate
+        {
+            desktopPinned = pin.Checked;
+            FreezeSlide();
+            ScheduleSave();
+            UpdateWidget();
+        };
+        actions.Items.Add(pin);
         hideItem = new ToolStripMenuItem("隐藏挂件  Ctrl+Alt+W");
         hideItem.Click += delegate { ToggleManualHide(); };
         actions.Items.Add(hideItem);
+        var audio = new ToolStripMenuItem("声音");
         var muteOption = new ToolStripMenuItem("静音") { CheckOnClick = true, Checked = muted };
-        muteOption.CheckedChanged += delegate { muted = muteOption.Checked; ScheduleSave(); };
-        actions.Items.Add(muteOption);
         var sounds = new ToolStripMenuItem("按压音效");
-        var duck = new ToolStripMenuItem("小黄鸭 · MeteorNOX") { Checked = soundSet == 0 };
-        var click = new ToolStripMenuItem("音效 1 · MeteorNOX") { Checked = soundSet == 1 };
-        duck.Click += delegate { soundSet = 0; duck.Checked = true; click.Checked = false; ScheduleSave(); Play(pressSounds[0]); };
-        click.Click += delegate { soundSet = 1; duck.Checked = false; click.Checked = true; ScheduleSave(); Play(pressSounds[1]); };
-        sounds.DropDownItems.Add(duck);
-        sounds.DropDownItems.Add(click);
-        actions.Items.Add(sounds);
+        muteOption.CheckedChanged += delegate
+        {
+            muted = muteOption.Checked;
+            audio.Text = muted ? "声音（静音中）" : "声音";
+            UpdateSoundChoices(sounds);
+            ScheduleSave();
+            if (!muted) Play(pressSounds, ActiveSoundSet());
+        };
+        audio.Text = muted ? "声音（静音中）" : "声音";
+        audio.DropDownItems.Add(muteOption);
+        string[] names = { "小黄鸭原声 · MeteorNOX", "音效 1 原声 · MeteorNOX", "内置提示音" };
+        for (int i = 0; i < names.Length; i++)
+        {
+            int selected = i;
+            var choice = new ToolStripMenuItem(names[selected]);
+            choice.Click += delegate
+            {
+                soundSet = selected;
+                UpdateSoundChoices(sounds);
+                ScheduleSave();
+                Play(pressSounds, ActiveSoundSet());
+            };
+            sounds.DropDownItems.Add(choice);
+        }
+        UpdateSoundChoices(sounds);
+        sounds.DropDownOpening += delegate { UpdateSoundChoices(sounds); };
+        actions.Opening += delegate { UpdateSoundChoices(sounds); };
+        audio.DropDownItems.Add(sounds);
         var levels = new ToolStripMenuItem("音量");
         foreach (int level in new[] { 30, 50, 70, 100 })
         {
@@ -848,17 +927,19 @@ sealed class Widget : Form
                 volume = (int)choice.Tag / 100.0;
                 foreach (ToolStripMenuItem item in levels.DropDownItems) item.Checked = item == choice;
                 ScheduleSave();
-                Play(pressSounds[soundSet]);
+                Play(pressSounds, ActiveSoundSet());
             };
             levels.DropDownItems.Add(choice);
         }
-        actions.Items.Add(levels);
+        audio.DropDownItems.Add(levels);
+        actions.Items.Add(audio);
         var snap = new ToolStripMenuItem("松手时贴边") { CheckOnClick = true, Checked = !freePlacement };
         snap.CheckedChanged += delegate { freePlacement = !snap.Checked; ScheduleSave(); };
-        actions.Items.Add(snap);
+        placement.DropDownItems.Add(snap);
+        var bubbles = new ToolStripMenuItem("气泡");
         var advance = new ToolStripMenuItem("点龙娘也翻页") { CheckOnClick = true, Checked = clickThroughPages };
         advance.CheckedChanged += delegate { clickThroughPages = advance.Checked; ScheduleSave(); };
-        actions.Items.Add(advance);
+        bubbles.DropDownItems.Add(advance);
         var banter = new ToolStripMenuItem("吐槽气泡") { CheckOnClick = true, Checked = banterBubble };
         banter.CheckedChanged += delegate
         {
@@ -866,14 +947,15 @@ sealed class Widget : Form
             if (!banterBubble && quip != null) { quip = null; quipSticker = null; drawn = false; }
             ScheduleSave();
         };
-        actions.Items.Add(banter);
+        bubbles.DropDownItems.Add(banter);
+        var notifications = new ToolStripMenuItem("提醒");
         var alerts = new ToolStripMenuItem("低额度预警");
         var alert = new ToolStripMenuItem("开启预警") { CheckOnClick = true, Checked = lowWarning };
         alert.CheckedChanged += delegate { lowWarning = alert.Checked; ScheduleSave(); };
         alerts.DropDownItems.Add(alert);
         alerts.DropDownItems.Add(WarningMenu("5 小时窗口", true));
         alerts.DropDownItems.Add(WarningMenu("7 天窗口", false));
-        actions.Items.Add(alerts);
+        notifications.DropDownItems.Add(alerts);
         var restored = new ToolStripMenuItem("额度恢复时气泡提醒") { CheckOnClick = true, Checked = recoveryWarning };
         restored.CheckedChanged += delegate
         {
@@ -884,7 +966,7 @@ sealed class Widget : Form
             else if (bubbleOpen && recoveryBubble != null) CloseBubble(motion.ElapsedMilliseconds);
             ScheduleSave();
         };
-        actions.Items.Add(restored);
+        notifications.DropDownItems.Add(restored);
         var replies = new ToolStripMenuItem("长回复结束气泡");
         foreach (int seconds in new[] { 0, 60, 120, 300 })
         {
@@ -899,7 +981,8 @@ sealed class Widget : Form
             };
             replies.DropDownItems.Add(choice);
         }
-        actions.Items.Add(replies);
+        notifications.DropDownItems.Add(replies);
+        actions.Items.Add(notifications);
         var timing = new ToolStripMenuItem("气泡停留");
         foreach (int ms in new[] { 5000, 10000, 0 })
         {
@@ -914,15 +997,17 @@ sealed class Widget : Form
             };
             timing.DropDownItems.Add(duration);
         }
-        actions.Items.Add(timing);
-        actions.Items.Add("恢复原始大小", null, delegate
+        bubbles.DropDownItems.Add(timing);
+        bubbles.DropDownItems.Add(shortcutItem);
+        actions.Items.Add(bubbles);
+        placement.DropDownItems.Add("恢复原始大小", null, delegate
         {
             userScale = 1;
             ScheduleSave();
             drawn = false;
             UpdateWidget();
         });
-        actions.Items.Add("回到右下角", null, delegate
+        placement.DropDownItems.Add("回到右下角", null, delegate
         {
             long now = motion.ElapsedMilliseconds;
             SlideTo(Point.Empty, now);
@@ -931,6 +1016,8 @@ sealed class Widget : Form
             drawn = false;
             UpdateWidget();
         });
+        actions.Items.Add(placement);
+        actions.Items.Add(new ToolStripSeparator());
         actions.Items.Add("退出", null, delegate { Close(); });
         FormClosing += delegate
         {
@@ -979,6 +1066,7 @@ sealed class Widget : Form
             if (settings.Scale >= MinScale && settings.Scale <= MaxScale) userScale = settings.Scale;
             flipped = settings.Flipped;
             freePlacement = settings.FreePlacement;
+            desktopPinned = settings.DesktopPinned;
             clickThroughPages = settings.ClickThroughPages;
             lowWarning = settings.LowWarning;
             relaxMode = settings.RelaxMode;
@@ -990,8 +1078,8 @@ sealed class Widget : Form
             if (settings.LongReplySeconds.HasValue && new[] { 0, 60, 120, 300 }.Contains(settings.LongReplySeconds.Value))
                 longReplySeconds = settings.LongReplySeconds.Value;
             muted = settings.Muted;
-            soundSet = settings.Sound == 1 ? 1 : 0;
-            if (settings.Volume >= 0 && settings.Volume <= 1) volume = settings.Volume;
+            soundSet = settings.Sound >= 0 && settings.Sound <= BuiltInSound ? settings.Sound : 0;
+            if (settings.Volume > 0 && settings.Volume <= 1) volume = settings.Volume.Value;
             if (settings.HideAfter == 0 || settings.HideAfter == 5000 || settings.HideAfter == 10000)
                 bubbleStay = settings.HideAfter;
         }
@@ -1016,6 +1104,7 @@ sealed class Widget : Form
             {
                 X = offset.X, Y = offset.Y, Scale = userScale, Flipped = flipped,
                 FreePlacement = freePlacement, Muted = muted, Sound = soundSet, Volume = volume, HideAfter = bubbleStay,
+                DesktopPinned = desktopPinned,
                 ClickThroughPages = clickThroughPages, LowWarning = lowWarning, RelaxMode = relaxMode,
                 QuotaShortcut = quotaShortcut, RecoveryWarning = recoveryWarning, LongReplySeconds = longReplySeconds,
                 BanterBubble = banterBubble, ShortWarningPercent = shortWarningPercent, LongWarningPercent = longWarningPercent
@@ -1042,7 +1131,7 @@ sealed class Widget : Form
         const int HotKeyMessage = 0x0312;
         if (message.Msg == HotKeyMessage && message.WParam.ToInt64() == HideHotKeyId && hideKeyRegistered)
         {
-            if (host != IntPtr.Zero && Native.GetForegroundWindow() == host) ToggleManualHide();
+            if (desktopPinned || (host != IntPtr.Zero && Native.GetForegroundWindow() == host)) ToggleManualHide();
             return;
         }
         if (message.Msg == HotKeyMessage && message.WParam.ToInt64() == QuotaHotKeyId && hotKeyRegistered)
@@ -1130,7 +1219,7 @@ sealed class Widget : Form
         if (now >= releaseSoundAt)
         {
             releaseSoundAt = long.MaxValue;
-            Play(releaseSounds[soundSet]);
+            Play(releaseSounds, gestureSound);
         }
         if (now >= closeAt) CloseBubble(now);
         bool animated = spring.Moving(now) || now - turnAt < TurnMs || now - bubbleAt < 650;
@@ -1147,8 +1236,9 @@ sealed class Widget : Form
         }
         if (host != IntPtr.Zero && Native.ProcessId(host) != hostPid) { host = IntPtr.Zero; hostPid = 0; }
         bool activeHost = !desktop && host != IntPtr.Zero && foreground == host;
+        bool onDesktop = desktop || desktopPinned;
         UpdateQuotaHotKey(quotaShortcut && !manuallyHidden && activeHost);
-        UpdateHideHotKey(activeHost);
+        UpdateHideHotKey(activeHost || desktopPinned);
         if (manuallyHidden)
         {
             if (Visible) Hide();
@@ -1158,10 +1248,13 @@ sealed class Widget : Form
 
         Rectangle area;
         uint dpi;
-        floatingTask = !desktop && foregroundAnchor == IntPtr.Zero && taskBubble != null && bubbleOpen;
-        if (desktop || floatingTask)
+        floatingTask = !onDesktop && foregroundAnchor == IntPtr.Zero && taskBubble != null && bubbleOpen;
+        bool topmost = onDesktop || floatingTask;
+        if (topmost)
         {
-            IntPtr reference = foreground == IntPtr.Zero || desktop ? Handle : foreground;
+            IntPtr reference = onDesktop
+                ? (placed.IsEmpty && host != IntPtr.Zero && !desktop ? host : Handle)
+                : foreground;
             area = Screen.FromHandle(reference).WorkingArea;
             dpi = Native.GetDpiForWindow(reference);
         }
@@ -1192,9 +1285,10 @@ sealed class Widget : Form
             OpenBubble(now);
             recoveryBubble = pendingRecovery;
             pendingRecovery = null;
+            if (!muted) SystemSounds.Asterisk.Play();
             drawn = false;
         }
-        if (desktop || foregroundAnchor != IntPtr.Zero)
+        if (desktop || (foregroundAnchor != IntPtr.Zero && !actions.Visible && foreground != Handle))
         {
             if (DateTime.UtcNow >= nextRead) RefreshQuota();
             RefreshLiveQuota();
@@ -1210,7 +1304,7 @@ sealed class Widget : Form
         bool tapSticker = banterBubble && !floatingTask && now < tapStickerUntil;
         bool redraw = !drawn || box.Size != placed.Size || animated != lastFrameMoving || lastExhausted != exhausted ||
             tapSticker != lastTapSticker ||
-            topmostLayer != (desktop || floatingTask) ||
+            topmostLayer != topmost ||
             (animated && now - lastDrawAt >= 14) || (bubbleOpen && DateTime.UtcNow >= nextPaint);
         if (redraw)
         {
@@ -1232,7 +1326,6 @@ sealed class Widget : Form
             Native.MoveLayer(Handle, box.Location);
             placed = box;
         }
-        bool topmost = desktop || floatingTask;
         if (topmostLayer != topmost)
         {
             Native.SetTopmost(Handle, topmost);
@@ -1542,7 +1635,27 @@ sealed class Widget : Form
             drawn = false;
             UpdateWidget();
         }
-        if (click.Button == MouseButtons.Right) actions.Show(Cursor.Position);
+        if (click.Button == MouseButtons.Right)
+        {
+            Point pointer = Cursor.Position;
+            Point position = MenuPosition(placed, Screen.FromPoint(pointer).WorkingArea,
+                actions.GetPreferredSize(Size.Empty), pointer);
+            actions.Show(position);
+        }
+    }
+
+    internal static Point MenuPosition(Rectangle widget, Rectangle screen, Size menu, Point pointer)
+    {
+        const int gap = 8;
+        int left = widget.Left - screen.Left;
+        int right = screen.Right - widget.Right;
+        int y = Math.Max(screen.Top, Math.Min(pointer.Y - 12, screen.Bottom - menu.Height));
+        if (left >= right && left >= menu.Width + gap) return new Point(widget.Left - menu.Width - gap, y);
+        if (right >= menu.Width + gap) return new Point(widget.Right + gap, y);
+        int x = Math.Max(screen.Left, Math.Min(pointer.X, screen.Right - menu.Width));
+        if (widget.Top - screen.Top >= menu.Height + gap) return new Point(x, widget.Top - menu.Height - gap);
+        if (screen.Bottom - widget.Bottom >= menu.Height + gap) return new Point(x, widget.Bottom + gap);
+        return new Point(left >= right ? screen.Left : Math.Max(screen.Left, screen.Right - menu.Width), y);
     }
 
     void CountTap(long now)
@@ -1588,7 +1701,8 @@ sealed class Widget : Form
         if (playRelease)
         {
             lastPressSound = now;
-            Play(pressSounds[soundSet]);
+            gestureSound = ActiveSoundSet();
+            Play(pressSounds, gestureSound);
         }
         drawn = false;
         UpdateWidget();
@@ -1738,10 +1852,34 @@ sealed class Widget : Form
         }
     }
 
-    void Play(WhaleAudio player)
+    bool OriginalSetReady(int index)
     {
-        if (muted || player == null) return;
-        try { player.Play(volume); }
+        return index >= 0 && index < pressSounds.Length &&
+            pressSounds[index].OriginalReady && releaseSounds[index].OriginalReady;
+    }
+
+    int ActiveSoundSet()
+    {
+        return OriginalSetReady(soundSet) ? soundSet : BuiltInSound;
+    }
+
+    void UpdateSoundChoices(ToolStripMenuItem menu)
+    {
+        menu.Text = muted ? "按压音效（静音中）" : "按压音效";
+        int active = ActiveSoundSet();
+        for (int i = 0; i < menu.DropDownItems.Count; i++)
+        {
+            var choice = (ToolStripMenuItem)menu.DropDownItems[i];
+            choice.Available = i == BuiltInSound || OriginalSetReady(i);
+            choice.Checked = i == active;
+        }
+    }
+
+    void Play(WhaleAudio[] players, int preset)
+    {
+        if (muted) return;
+        bool original = preset != BuiltInSound;
+        try { players[original ? preset : 0].Play(volume, original); }
         catch (InvalidOperationException) { }
     }
 
