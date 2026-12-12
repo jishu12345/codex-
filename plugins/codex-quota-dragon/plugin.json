@@ -4,7 +4,7 @@
   "version": "1.1.2",
   "description": "在 Windows Codex 窗口旁显示订阅额度的龙娘挂件",
   "author": { "name": "jishu12345", "url": "https://github.com/jishu12345" },
-  "repository": "https://github.com/jishu12345/codex-",
+  "repository": "https://github.com/jishu12345/Codex-Quota-Dragon",
   "keywords": ["codex", "windows", "quota", "desktop-widget"],
   "extensions": {
     "com.openai": {

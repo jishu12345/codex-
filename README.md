@@ -1,21 +1,33 @@
-# Codex 龙娘额度挂件
+# Codex Quota Dragon · 龙娘额度挂件
+
+<p align="center">
+  <img src="plugins/codex-quota-dragon/assets/character.png" width="28%" alt="默认状态的白发龙娘">
+  <img src="plugins/codex-quota-dragon/assets/exhausted.png" width="28%" alt="额度用完，龙娘趴下休息">
+  <img src="plugins/codex-quota-dragon/assets/sticker-recover.png" width="28%" alt="额度恢复，龙娘正在回血">
+</p>
+
+<p align="center">日常陪伴　·　额度用完　·　额度恢复</p>
+
+点一下右下角的龙娘，查看 Codex 的 5 小时和 7 天剩余额度。再点气泡查看重置时间，连续点她还能触发表情。
+
+[下载 Windows 挂件](https://github.com/jishu12345/Codex-Quota-Dragon/raw/refs/heads/main/plugins/codex-quota-dragon/bin/CodexQuotaWidget.exe) · [下载完整 ZIP](https://github.com/jishu12345/Codex-Quota-Dragon/archive/refs/heads/main.zip) · [安装为 Codex 插件](#方式二-安装成-codex-插件)
 
 本项目基于 [MeteorNOX 的 DeepSeek Balance Whale Widget（小鲸鱼余额插件）](https://github.com/MeteorNOX/DeepSeek-Balance-Whale-Widget) 的交互设计制作，将按压回弹、分段气泡、贴边和音效切换适配为 Windows 上的 Codex 龙娘挂件。
 
-挂件跟随 Codex 主窗口，显示 5 小时和 7 天订阅额度。常用功能包括额度预警、额度恢复提示、长回复结束提示，以及点按和贴图。
+**已安装的用户**可以继续使用现有挂件。原市场名 `jishu-codex` 和插件 ID `codex-quota-dragon@jishu-codex` 继续有效，原 Git 地址由 GitHub 自动转向新仓库。通过本地 ZIP 安装的用户请保留原目录。
 
 ## 下载与部署
 
 ### 方式一 · 直接运行 Windows 挂件
 
 1. 确保已安装 Windows 版 Codex 并用 ChatGPT 账户登录。
-2. 下载 [CodexQuotaWidget.exe](https://github.com/jishu12345/codex-/raw/refs/heads/main/plugins/codex-quota-dragon/bin/CodexQuotaWidget.exe)，放到常用目录。
+2. 下载 [CodexQuotaWidget.exe](https://github.com/jishu12345/Codex-Quota-Dragon/raw/refs/heads/main/plugins/codex-quota-dragon/bin/CodexQuotaWidget.exe)，放到常用目录。
 3. 打开 Codex，双击 EXE。龙娘出现在 Codex 右下角。点她显示额度。
 4. 拖动可调整位置。把鼠标放在龙娘上滚动可调整大小。右键可以切换解压模式、配置提醒或退出。
 
 这个方式适合直接使用挂件，下载的 EXE 包含角色图、表情包和内置提示音。
 
-### 方式二 · 安装成 Codex 插件
+### 方式二 安装成 Codex 插件
 
 #### 用 Codex 桌面界面安装
 
@@ -24,11 +36,11 @@
 
 | 界面字段 | 填写内容 |
 | --- | --- |
-| 来源 | `jishu12345/codex-`（保留末尾的 `-`） |
+| 来源 | `jishu12345/Codex-Quota-Dragon` |
 | Git 引用 | `main` |
 | 稀疏路径 | 留空 |
 
-「来源」只填仓库名，也可以使用 Git URL `https://github.com/jishu12345/codex-.git`。下方的 `codex plugin …` 命令请在 PowerShell 运行。若界面提示 `invalid marketplace source format`，先检查「来源」里是否粘贴了整段命令。
+「来源」只填仓库名，也可以使用 Git URL `https://github.com/jishu12345/Codex-Quota-Dragon.git`。下方的 `codex plugin …` 命令请在 PowerShell 运行。若界面提示 `invalid marketplace source format`，先检查「来源」里是否粘贴了整段命令。
 
 3. 点击「添加市场」，在插件页切换到「纪术的 Codex 插件」，找到「Codex 龙娘额度挂件」并安装。
 
@@ -37,16 +49,16 @@
 打开 Windows PowerShell，在支持 `plugin` 命令的 Codex CLI 中逐行执行。
 
 ```powershell
-codex plugin marketplace add jishu12345/codex- --ref main
+codex plugin marketplace add jishu12345/Codex-Quota-Dragon --ref main
 codex plugin add codex-quota-dragon@jishu-codex
 ```
 
 #### GitHub 连接超时时，从 ZIP 本地安装
 
-如果添加市场时 `git clone` 报 `Failed to connect to github.com`，可以在另一台能访问 GitHub 的电脑上下载[完整仓库 ZIP](https://github.com/jishu12345/codex-/archive/refs/heads/main.zip)，再把文件传到目标电脑。后续的本地安装无需连接 GitHub。
+如果添加市场时 `git clone` 报 `Failed to connect to github.com`，可以在另一台能访问 GitHub 的电脑上下载[完整仓库 ZIP](https://github.com/jishu12345/Codex-Quota-Dragon/archive/refs/heads/main.zip)，再把文件传到目标电脑。后续的本地安装无需连接 GitHub。
 
 1. 完整解压 ZIP，找到解压目录里同时包含 `.agents` 和 `plugins` 的仓库根目录。
-2. 打开「添加插件市场」，在「来源」填该目录的完整 Windows 路径，例如 `D:\Downloads\codex--main`。Git 引用和稀疏路径都留空。
+2. 打开「添加插件市场」，在「来源」填该目录的完整 Windows 路径，例如 `D:\Downloads\Codex-Quota-Dragon-main`。Git 引用和稀疏路径都留空。
 3. 点「添加市场」，在「纪术的 Codex 插件」里安装「Codex 龙娘额度挂件」。
 
 如果只想运行挂件，直接双击解压目录里的 `plugins/codex-quota-dragon/bin/CodexQuotaWidget.exe`。
