@@ -126,6 +126,107 @@ sealed class RecoveryTracker
     }
 }
 
+sealed class TurnCost
+{
+    public long End { get; set; }
+    public long Duration { get; set; }
+    public double? ShortBefore { get; set; }
+    public double? LongBefore { get; set; }
+    public double? ShortAfter { get; set; }
+    public double? LongAfter { get; set; }
+    public string ShortNote { get; set; }
+    public string LongNote { get; set; }
+
+    internal string Day { get { return new DateTime(End, DateTimeKind.Utc).ToLocalTime().ToString("yyyyMMdd"); } }
+    internal double? ShortCost { get { return ShortBefore - ShortAfter; } }
+    internal double? LongCost { get { return LongBefore - LongAfter; } }
+    internal double Peak { get { return Math.Max(ShortCost ?? 0, LongCost ?? 0); } }
+    internal string Elapsed { get { return string.Format("{0}分{1:00}秒", Duration / 60000, Duration / 1000 % 60); } }
+
+    static string Difference(QuotaWindow first, QuotaWindow last, DateTimeOffset start, DateTimeOffset end)
+    {
+        if (first == null || last == null || !first.Reset.HasValue || !last.Reset.HasValue) return "数据不足";
+        if (first.Reset <= start) return "起点已过期";
+        if (first.Reset <= end || first.Reset != last.Reset) return "跨重置";
+        return last.Remaining > first.Remaining ? "额度回升" : null;
+    }
+
+    static QuotaWindow Window(Snapshot sample, int minutes)
+    {
+        if (sample == null) return null;
+        if (sample.Primary != null && sample.Primary.Minutes == minutes) return sample.Primary;
+        return sample.Secondary != null && sample.Secondary.Minutes == minutes ? sample.Secondary : null;
+    }
+
+    internal void Measure(Snapshot before, Snapshot after, string reason)
+    {
+        var end = new DateTimeOffset(End, TimeSpan.Zero);
+        var start = end.AddMilliseconds(-Duration);
+        var shortStart = Window(before, 300);
+        var shortEnd = Window(after, 300);
+        var longStart = Window(before, 10080);
+        var longEnd = Window(after, 10080);
+        ShortNote = reason ?? Difference(shortStart, shortEnd, start, end);
+        LongNote = reason ?? Difference(longStart, longEnd, start, end);
+        ShortBefore = shortStart == null ? (double?)null : shortStart.Remaining;
+        LongBefore = longStart == null ? (double?)null : longStart.Remaining;
+        ShortAfter = ShortNote == null ? shortEnd.Remaining : (double?)null;
+        LongAfter = LongNote == null ? longEnd.Remaining : (double?)null;
+    }
+
+    internal string Line(bool weekly, bool detail)
+    {
+        string name = weekly ? "7 天" : "5 小时";
+        string note = weekly ? LongNote : ShortNote;
+        if (note != null) return name + "  " + note;
+        if (detail) return string.Format("{0}  {1:0.##}% → {2:0.##}%", name,
+            weekly ? LongBefore : ShortBefore, weekly ? LongAfter : ShortAfter);
+        double? cost = weekly ? LongCost : ShortCost;
+        return name + (cost == 0 ? "  未检测到变化" : string.Format("  −{0:0.##} 个百分点", cost));
+    }
+
+    internal string Caption()
+    {
+        if (Peak >= 10) return "阿巴阿巴……";
+        if (Peak >= 5) return "龙角都要冒烟啦！";
+        if (Peak >= 3) return "这次有点费脑子呢";
+        if (Peak > 0) return "又帮你搞定啦！";
+        return ShortNote != null || LongNote != null ? "点一下看详情" : "哼哼，举手之劳～";
+    }
+}
+
+sealed class CostHistory
+{
+    public string Day { get; set; }
+    public int Count { get; set; }
+    public long Duration { get; set; }
+    public double ShortTotal { get; set; }
+    public double LongTotal { get; set; }
+    public int ShortCount { get; set; }
+    public int LongCount { get; set; }
+    public List<TurnCost> Recent { get; set; }
+
+    public CostHistory() { Recent = new List<TurnCost>(); }
+
+    internal void Add(TurnCost cost)
+    {
+        Recent.Insert(0, cost);
+        if (Recent.Count > 10) Recent.RemoveAt(10);
+        if (String.CompareOrdinal(cost.Day, Day) < 0) return;
+        if (Day != cost.Day)
+        {
+            Day = cost.Day;
+            Count = ShortCount = LongCount = 0;
+            Duration = 0;
+            ShortTotal = LongTotal = 0;
+        }
+        Count++;
+        Duration += cost.Duration;
+        if (cost.ShortCost.HasValue) { ShortTotal += cost.ShortCost.Value; ShortCount++; }
+        if (cost.LongCost.HasValue) { LongTotal += cost.LongCost.Value; LongCount++; }
+    }
+}
+
 sealed class TurnCompletionWatcher : IDisposable
 {
     const int TailBytes = 256 * 1024;
@@ -141,6 +242,10 @@ sealed class TurnCompletionWatcher : IDisposable
     readonly DateTimeOffset enabledAt = DateTimeOffset.UtcNow;
     readonly long threshold;
     readonly Action<TimeSpan> completed;
+    readonly Action<string, DateTimeOffset, Snapshot> Started;
+    readonly Action<string> Aborted;
+    readonly Action<string, DateTimeOffset, long, Snapshot> Finished;
+    readonly QuotaReader parser;
     bool draining;
     bool disposed;
 
@@ -148,10 +253,17 @@ sealed class TurnCompletionWatcher : IDisposable
     {
         public long Offset;
         public bool? DesktopRoot;
+        public Snapshot LastSample;
     }
 
-    public TurnCompletionWatcher(string directory, int minimumSeconds, Action<TimeSpan> completed)
+    public TurnCompletionWatcher(string directory, int minimumSeconds, Action<TimeSpan> completed,
+        Action<string, DateTimeOffset, Snapshot> started = null, Action<string> aborted = null,
+        Action<string, DateTimeOffset, long, Snapshot> finished = null)
     {
+        Started = started;
+        Aborted = aborted;
+        Finished = finished;
+        parser = new QuotaReader(directory);
         threshold = minimumSeconds * 1000L;
         this.completed = completed;
         debounce = new System.Threading.Timer(ReadPending);
@@ -252,7 +364,7 @@ sealed class TurnCompletionWatcher : IDisposable
             int end = Array.LastIndexOf(buffer, (byte)'\n', count - 1) + 1;
             if (end == 0) return;
             cursor.Offset = start + end;
-            var found = new List<Tuple<string, TimeSpan>>();
+            var events = new List<Action>();
             var aborted = new HashSet<string>(StringComparer.Ordinal);
             int first = partial ? Array.IndexOf(buffer, (byte)'\n', 0, end) + 1 : 0;
             using (var reader = new StringReader(Encoding.UTF8.GetString(buffer, first, end - first)))
@@ -260,32 +372,51 @@ sealed class TurnCompletionWatcher : IDisposable
                 string line;
                 while ((line = reader.ReadLine()) != null)
                 {
-                    if (!line.Contains("\"event_msg\"") ||
-                        (!line.Contains("\"task_complete\"") && !line.Contains("\"turn_aborted\""))) continue;
+                    if (!line.Contains("\"event_msg\"")) continue;
+                    if (line.Contains("\"token_count\"") && line.Contains("\"rate_limits\""))
+                    {
+                        cursor.LastSample = parser.Parse(line) ?? cursor.LastSample;
+                        continue;
+                    }
+                    if (!line.Contains("\"task_complete\"") && !line.Contains("\"turn_aborted\"") &&
+                        !line.Contains("\"task_started\"")) continue;
                     var row = ReadObject(line);
                     var payload = Get(row, "payload") as IDictionary<string, object>;
                     if (!Equals(Get(row, "type"), "event_msg")) continue;
                     string id = Get(payload, "turn_id") as string;
                     string root = Get(payload, "root_turn_id") as string;
                     if (string.IsNullOrEmpty(id) || (!string.IsNullOrEmpty(root) && root != id)) continue;
-                    if (Equals(Get(payload, "type"), "turn_aborted")) { aborted.Add(id); continue; }
-                    if (!Equals(Get(payload, "type"), "task_complete")) continue;
                     DateTimeOffset when;
                     long duration;
                     if (!DateTimeOffset.TryParse(Get(row, "timestamp") as string, CultureInfo.InvariantCulture,
-                            DateTimeStyles.AssumeUniversal, out when) || when < enabledAt ||
+                            DateTimeStyles.AssumeUniversal, out when) || when < enabledAt) continue;
+                    if (Equals(Get(payload, "type"), "turn_aborted"))
+                    {
+                        aborted.Add(id);
+                        if (Aborted != null) events.Add(() => Aborted(id));
+                        continue;
+                    }
+                    if (Equals(Get(payload, "type"), "task_started"))
+                    {
+                        Snapshot prior = cursor.LastSample;
+                        if (Started != null && !notified.Contains(id)) events.Add(() => Started(id, when, prior));
+                        continue;
+                    }
+                    if (!Equals(Get(payload, "type"), "task_complete") ||
                         !long.TryParse(Convert.ToString(Get(payload, "duration_ms"), CultureInfo.InvariantCulture), out duration) ||
-                        duration < threshold || duration > TimeSpan.MaxValue.TotalMilliseconds) continue;
-                    found.Add(Tuple.Create(id, TimeSpan.FromMilliseconds(duration)));
+                        duration < threshold || duration > when.UtcTicks / TimeSpan.TicksPerMillisecond) continue;
+                    Snapshot last = cursor.LastSample;
+                    events.Add(delegate
+                    {
+                        if (aborted.Contains(id) || !notified.Add(id)) return;
+                        notifiedOrder.Enqueue(id);
+                        if (notifiedOrder.Count > 128) notified.Remove(notifiedOrder.Dequeue());
+                        if (Finished != null) Finished(id, when, duration, last);
+                        if (completed != null) completed(TimeSpan.FromMilliseconds(duration));
+                    });
                 }
             }
-            foreach (var task in found)
-            {
-                if (aborted.Contains(task.Item1) || !notified.Add(task.Item1)) continue;
-                notifiedOrder.Enqueue(task.Item1);
-                if (notifiedOrder.Count > 128) notified.Remove(notifiedOrder.Dequeue());
-                completed(task.Item2);
-            }
+            foreach (Action deliver in events) deliver();
         }
     }
 
@@ -494,7 +625,7 @@ sealed class QuotaReader
         return data != null && data.TryGetValue(key, out value) ? value : null;
     }
 
-    Snapshot Parse(string line)
+    internal Snapshot Parse(string line)
     {
         try
         {
@@ -658,6 +789,7 @@ sealed class WidgetPreferences
     public bool QuotaShortcut { get; set; }
     public bool RecoveryWarning { get; set; }
     public int? LongReplySeconds { get; set; }
+    public int? CostThreshold { get; set; }
     public bool? BanterBubble { get; set; }
     public int? ShortWarningPercent { get; set; }
     public int? LongWarningPercent { get; set; }
@@ -751,6 +883,14 @@ sealed class Widget : Form
     TurnCompletionWatcher turnWatcher;
     int longReplySeconds = 120;
     string taskBubble;
+    int costThreshold;
+    TurnCost shownCost;
+    CostHistory history = new CostHistory();
+    readonly Dictionary<string, Snapshot> activeTurns = new Dictionary<string, Snapshot>();
+    readonly HashSet<string> overlaps = new HashSet<string>();
+    TurnCost pendingCost;
+    Snapshot pendingStart;
+    readonly string historyPath;
     bool floatingTask;
     bool topmostLayer;
     readonly Stopwatch motion = Stopwatch.StartNew();
@@ -851,7 +991,9 @@ sealed class Widget : Form
         this.desktop = desktop;
         preferencePath = preferences ?? Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CodexQuotaWidget", "preferences.json");
+        historyPath = Path.Combine(Path.GetDirectoryName(preferencePath), "turn-costs.json");
         ReadPreferences();
+        if (!desktop) LoadHistory();
         character = LoadSprite("character.png");
         Text = "Codex 额度挂件";
         FormBorderStyle = FormBorderStyle.None;
@@ -868,6 +1010,10 @@ sealed class Widget : Form
         var copy = new ToolStripMenuItem("复制额度摘要");
         copy.Click += delegate { CopyQuotaSummary(copy); };
         actions.Items.Add(copy);
+        var stats = new ToolStripMenuItem("消耗统计");
+        stats.DropDownItems.Add("今日统计");
+        stats.DropDownOpening += delegate { PopulateStats(stats); };
+        actions.Items.Add(stats);
         actions.Opening += delegate { copy.Enabled = snapshot != null; };
         var relax = new ToolStripMenuItem("解压模式") { CheckOnClick = true, Checked = relaxMode };
         relax.CheckedChanged += delegate
@@ -980,6 +1126,20 @@ sealed class Widget : Form
             ScheduleSave();
         };
         notifications.DropDownItems.Add(restored);
+        var costs = new ToolStripMenuItem("单次消耗气泡");
+        foreach (int limit in new[] { 0, 1, 3, 5, 10, -1 })
+        {
+            var choice = new ToolStripMenuItem(limit < 0 ? "关闭" : limit == 0 ? "每次完成" : "任一周期 ≥ " + limit + " 个百分点")
+                { Checked = limit == costThreshold };
+            choice.Click += delegate
+            {
+                costThreshold = limit;
+                foreach (ToolStripMenuItem item in costs.DropDownItems) item.Checked = item == choice;
+                ScheduleSave();
+            };
+            costs.DropDownItems.Add(choice);
+        }
+        notifications.DropDownItems.Add(costs);
         var replies = new ToolStripMenuItem("长回复结束气泡");
         foreach (int seconds in new[] { 0, 60, 120, 300 })
         {
@@ -989,7 +1149,6 @@ sealed class Widget : Form
             {
                 longReplySeconds = (int)choice.Tag;
                 foreach (ToolStripMenuItem item in replies.DropDownItems) item.Checked = item == choice;
-                UpdateTurnWatcher();
                 ScheduleSave();
             };
             replies.DropDownItems.Add(choice);
@@ -1034,6 +1193,7 @@ sealed class Widget : Form
         actions.Items.Add("退出", null, delegate { Close(); });
         FormClosing += delegate
         {
+            if (pendingCost != null) FinishPending(null);
             UpdateQuotaHotKey(false);
             UpdateHideHotKey(false);
             if (saveAt != long.MaxValue) SavePreferences();
@@ -1085,6 +1245,8 @@ sealed class Widget : Form
             relaxMode = settings.RelaxMode;
             quotaShortcut = settings.QuotaShortcut;
             recoveryWarning = settings.RecoveryWarning;
+            int limit = settings.CostThreshold.GetValueOrDefault();
+            if (new[] { -1, 0, 1, 3, 5, 10 }.Contains(limit)) costThreshold = limit;
             banterBubble = settings.BanterBubble.GetValueOrDefault(true);
             shortWarningPercent = ValidWarning(settings.ShortWarningPercent);
             longWarningPercent = ValidWarning(settings.LongWarningPercent);
@@ -1118,6 +1280,7 @@ sealed class Widget : Form
                 X = offset.X, Y = offset.Y, Scale = userScale, Flipped = flipped,
                 FreePlacement = freePlacement, Muted = muted, Sound = soundSet, Volume = volume, HideAfter = bubbleStay,
                 DesktopPinned = desktopPinned,
+                CostThreshold = costThreshold,
                 ClickThroughPages = clickThroughPages, LowWarning = lowWarning, RelaxMode = relaxMode,
                 QuotaShortcut = quotaShortcut, RecoveryWarning = recoveryWarning, LongReplySeconds = longReplySeconds,
                 BanterBubble = banterBubble, ShortWarningPercent = shortWarningPercent, LongWarningPercent = longWarningPercent
@@ -1191,23 +1354,152 @@ sealed class Widget : Form
             turnWatcher.Dispose();
             turnWatcher = null;
         }
-        if (desktop || manuallyHidden || longReplySeconds <= 0 || !Directory.Exists(source.SessionDirectory)) return;
+        activeTurns.Clear();
+        overlaps.Clear();
+        if (desktop || manuallyHidden || !Directory.Exists(source.SessionDirectory)) return;
         TurnCompletionWatcher current = null;
         try
         {
-            current = new TurnCompletionWatcher(source.SessionDirectory, longReplySeconds, duration =>
+            Action<Action> post = action =>
             {
                 try { BeginInvoke((Action)(() =>
                 {
-                    if (turnWatcher == current && !manuallyHidden && !IsDisposed) ShowTaskComplete(duration);
+                    if (turnWatcher == current && !manuallyHidden && !IsDisposed) action();
                 })); }
                 catch (InvalidOperationException) { }
-            });
+            };
+            current = new TurnCompletionWatcher(source.SessionDirectory, 0, null,
+                (id, time, sample) => post(() => BeginTurn(id, time, sample)),
+                id => post(() => { activeTurns.Remove(id); overlaps.Remove(id); }),
+                (id, time, duration, sample) => post(() => EndTurn(id, time, duration, sample)));
             turnWatcher = current;
         }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
         catch (System.ComponentModel.Win32Exception) { }
+    }
+
+    void LoadHistory()
+    {
+        try
+        {
+            if (!File.Exists(historyPath)) return;
+            var data = new JavaScriptSerializer().Deserialize<CostHistory>(File.ReadAllText(historyPath));
+            if (data != null && data.Recent != null && data.Recent.All(c => c != null &&
+                c.End > 0 && c.End <= DateTime.MaxValue.Ticks)) history = data;
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        catch (ArgumentException) { }
+        catch (InvalidOperationException) { }
+    }
+
+    void SaveCost(TurnCost cost)
+    {
+        history.Add(cost);
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(historyPath));
+            string temp = historyPath + ".tmp";
+            File.WriteAllText(temp, new JavaScriptSerializer().Serialize(history));
+            if (File.Exists(historyPath)) File.Replace(temp, historyPath, null);
+            else File.Move(temp, historyPath);
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    void PopulateStats(ToolStripMenuItem stats)
+    {
+        foreach (var old in stats.DropDownItems.Cast<ToolStripItem>().ToArray()) old.Dispose();
+        CostHistory today = history.Day == DateTime.Now.ToString("yyyyMMdd") ? history : new CostHistory();
+        stats.DropDownItems.Add(string.Format("今日 {0} 次 · 累计 {1} 分 {2} 秒", today.Count,
+            today.Duration / 60000, today.Duration / 1000 % 60));
+        stats.DropDownItems.Add(today.ShortCount == 0 ? "5 小时  暂无可估数据" :
+            string.Format("5 小时  {0:0.##} 个百分点（{1} 次可估）", today.ShortTotal, today.ShortCount));
+        stats.DropDownItems.Add(today.LongCount == 0 ? "7 天  暂无可估数据" :
+            string.Format("7 天  {0:0.##} 个百分点（{1} 次可估）", today.LongTotal, today.LongCount));
+        stats.DropDownItems.Add(new ToolStripSeparator());
+        if (pendingCost != null) stats.DropDownItems.Add("最近一次 · 等待同步");
+        if (history.Recent.Count == 0) stats.DropDownItems.Add("暂无已统计的回复");
+        foreach (var cost in history.Recent)
+        {
+            string time = new DateTime(cost.End, DateTimeKind.Utc).ToLocalTime().ToString("MM-dd HH:mm:ss");
+            var item = new ToolStripMenuItem(time + "  ·  " + cost.Elapsed);
+            item.DropDownItems.Add(cost.Line(false, true));
+            item.DropDownItems.Add(cost.Line(true, true));
+            item.Click += delegate { ShowCost(cost, true); };
+            stats.DropDownItems.Add(item);
+        }
+    }
+
+    void BeginTurn(string id, DateTimeOffset start, Snapshot prior)
+    {
+        if (activeTurns.ContainsKey(id)) return;
+        if (pendingCost != null)
+        {
+            bool usable = prior != null && prior.Time.UtcTicks >= pendingCost.End && prior.Time <= start &&
+                prior.Time.UtcTicks - pendingCost.End <= TimeSpan.FromSeconds(90).Ticks;
+            FinishPending(usable ? prior : null);
+        }
+        if (activeTurns.Count > 0)
+        {
+            overlaps.UnionWith(activeTurns.Keys);
+            overlaps.Add(id);
+        }
+        activeTurns[id] = new[] { prior, snapshot, latestOfficial }
+            .Where(s => s != null && s.Time <= start && start - s.Time <= TimeSpan.FromSeconds(90))
+            .OrderByDescending(s => s.Time).FirstOrDefault();
+    }
+
+    void EndTurn(string id, DateTimeOffset end, long duration, Snapshot after)
+    {
+        Snapshot before;
+        activeTurns.TryGetValue(id, out before);
+        activeTurns.Remove(id);
+        bool parallel = overlaps.Remove(id) || activeTurns.Count > 0;
+        if (pendingCost != null) FinishPending(null);
+        var cost = new TurnCost { End = end.UtcTicks, Duration = duration };
+        string reason = parallel ? "并行任务" : before == null ? "缺少起点" : null;
+        if (reason == null && (after == null || after.Time <= before.Time ||
+            after.Time < end.AddMilliseconds(-duration) || end - after.Time > TimeSpan.FromSeconds(10)))
+        {
+            pendingCost = cost;
+            pendingStart = before;
+            cost.Measure(before, null, "等待同步");
+        }
+        else
+        {
+            cost.Measure(before, after, reason);
+            SaveCost(cost);
+        }
+        if (costThreshold >= 0 && cost.Peak >= costThreshold) ShowCost(cost, false);
+        else if (longReplySeconds > 0 && duration >= longReplySeconds * 1000L)
+            ShowTaskComplete(TimeSpan.FromMilliseconds(duration));
+    }
+
+    void FinishPending(Snapshot sample)
+    {
+        TurnCost cost = pendingCost;
+        pendingCost = null;
+        cost.Measure(pendingStart, sample, sample == null ? "数据不足" : null);
+        pendingStart = null;
+        SaveCost(cost);
+        if (IsDisposed || Disposing || manuallyHidden || sample == null) return;
+        if (costThreshold > 0 && cost.Peak >= costThreshold) ShowCost(cost, false);
+        else if (shownCost == cost && bubbleOpen) drawn = false;
+    }
+
+    void ShowCost(TurnCost cost, bool detail)
+    {
+        long now = motion.ElapsedMilliseconds;
+        OpenBubble(now);
+        shownCost = cost;
+        detailPage = detail;
+        taskBubble = cost.Elapsed;
+        closeAt = now + 5000;
+        drawn = false;
+        UpdateWidget();
     }
 
     void ShowTaskComplete(TimeSpan duration)
@@ -1223,6 +1515,11 @@ sealed class Widget : Form
     void UpdateWidget()
     {
         long now = motion.ElapsedMilliseconds;
+        if (pendingCost != null && DateTime.UtcNow.Ticks - pendingCost.End > TimeSpan.FromSeconds(90).Ticks)
+        {
+            FinishPending(null);
+            drawn = false;
+        }
         if (now >= saveAt) SavePreferences();
         if (now >= startReleaseAt)
         {
@@ -1399,6 +1696,7 @@ sealed class Widget : Form
         if (manuallyHidden)
         {
             long now = motion.ElapsedMilliseconds;
+            if (pendingCost != null) FinishPending(null);
             pressed = false;
             dragging = false;
             if (Capture) Capture = false;
@@ -1636,6 +1934,8 @@ sealed class Widget : Form
 
     void ShowSnapshot(Snapshot latest)
     {
+        if (!IsDisposed && pendingCost != null && latest != null && latest.Time.UtcTicks >= pendingCost.End)
+            FinishPending(latest.Time.UtcTicks - pendingCost.End <= TimeSpan.FromSeconds(90).Ticks ? latest : null);
         if (!IsDisposed && latest != null && (snapshot == null || latest.Time >= snapshot.Time))
         {
             snapshot = latest;
@@ -1708,6 +2008,11 @@ sealed class Widget : Form
         long now = motion.ElapsedMilliseconds;
         if (taskBubble != null && bubbleOpen)
         {
+            if (shownCost != null && !detailPage)
+            {
+                ShowCost(shownCost, true);
+                return;
+            }
             CloseBubble(now);
             UpdateWidget();
             return;
@@ -1786,6 +2091,7 @@ sealed class Widget : Form
         detailPage = false;
         recoveryBubble = null;
         taskBubble = null;
+        shownCost = null;
         quip = null;
         quipSticker = null;
         SetBubbleTimeout(now);
@@ -1952,6 +2258,10 @@ sealed class Widget : Form
 
     Bitmap CurrentAvatar(Snapshot usage, bool tapped)
     {
+        if (bubbleOpen && shownCost != null && !detailPage && banterBubble &&
+            !IsExhausted(usage, DateTimeOffset.Now) && shownCost.Peak >= 3)
+            return Sticker(shownCost.Peak >= 10 ? "sticker-dazed.png" :
+                shownCost.Peak >= 5 ? "sticker-stop.png" : "sticker-low.png") ?? character;
         return (tapped ? Sticker("sticker-stop.png") : null) ?? Sprite(IsExhausted(usage, DateTimeOffset.Now));
     }
 
@@ -2016,7 +2326,7 @@ sealed class Widget : Form
         return new RectangleF(visualCenter - width / 2, bottom - height, width, height);
     }
 
-    static void DrawBubble(Graphics g, Snapshot usage, long age, bool open, bool detail, float turn, string restored,
+    void DrawBubble(Graphics g, Snapshot usage, long age, bool open, bool detail, float turn, string restored,
         string finished, string banter, Bitmap expression)
     {
         float small = BubblePhase(age, open, 0, 110);
@@ -2034,11 +2344,21 @@ sealed class Widget : Form
         g.Restore(save);
     }
 
-    static void DrawBubbleContent(Graphics g, Snapshot usage, long age, bool open, bool detail, float text,
+    void DrawBubbleContent(Graphics g, Snapshot usage, long age, bool open, bool detail, float text,
         string restored, string finished, string banter, Bitmap expression)
     {
         if (finished != null)
         {
+            if (shownCost != null)
+            {
+                Label(g, detail ? "剩余额度变化" : "本次预计消耗", new RectangleF(29, 17, 142, 20), 13, Fade(Purple, text), true);
+                Label(g, shownCost.Elapsed, new RectangleF(25, 37, 150, 16), 10, Fade(Muted, text), false);
+                Label(g, shownCost.Line(false, detail), new RectangleF(13, 54, 174, 18), 11, Fade(Ink, text), true);
+                Label(g, shownCost.Line(true, detail), new RectangleF(13, 74, 174, 18), 11, Fade(Ink, text), true);
+                string caption = detail ? "点一下收起" : banterBubble ? shownCost.Caption() : "点一下看详情";
+                Label(g, caption, new RectangleF(28, 97, 144, 17), 10, Fade(Purple, text), false);
+                return;
+            }
             Label(g, "Codex 回复完成", new RectangleF(17, 31, 166, 25), 16, Fade(Purple, text), true);
             Label(g, finished, new RectangleF(17, 62, 166, 20), 11, Fade(Ink, text), true);
             Label(g, "点一下收起", new RectangleF(17, 91, 166, 15), 9, Fade(Muted, text), false);
