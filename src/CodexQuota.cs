@@ -552,9 +552,18 @@ sealed class WhaleAudio : IDisposable
     bool ready;
     public bool OriginalReady { get { return ready; } }
 
-    public WhaleAudio(string mp3, string wav)
+    internal static string AudioDirectory(string prefix)
     {
-        string path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "whale-audio", mp3);
+        string local = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "whale-audio");
+        if (File.Exists(Path.Combine(local, prefix + "1.mp3")) &&
+            File.Exists(Path.Combine(local, prefix + "2.mp3"))) return local;
+        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "CodexQuotaWidget", "whale-audio");
+    }
+
+    public WhaleAudio(string mp3, string wav, string directory = null)
+    {
+        string path = Path.Combine(directory ?? Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "whale-audio"), mp3);
         if (File.Exists(path))
         {
             original = new MediaPlayer();
@@ -810,6 +819,8 @@ sealed class Widget : Form
     DateTime nextPaint = DateTime.MinValue;
     IntPtr host;
     int hostPid;
+    long hostDeadline = 90000;
+    long nextHostSearch;
     Rectangle placed;
     Point pointerOrigin;
     Point lastDragPoint;
@@ -848,8 +859,10 @@ sealed class Widget : Form
         StartPosition = FormStartPosition.Manual;
         AutoScaleMode = AutoScaleMode.None;
         Cursor = Cursors.Hand;
-        pressSounds = new[] { new WhaleAudio("Ya1.mp3", "press.wav"), new WhaleAudio("D1.mp3", "press.wav") };
-        releaseSounds = new[] { new WhaleAudio("Ya2.mp3", "release.wav"), new WhaleAudio("D2.mp3", "release.wav") };
+        string duck = WhaleAudio.AudioDirectory("Ya");
+        string alternate = WhaleAudio.AudioDirectory("D");
+        pressSounds = new[] { new WhaleAudio("Ya1.mp3", "press.wav", duck), new WhaleAudio("D1.mp3", "press.wav", alternate) };
+        releaseSounds = new[] { new WhaleAudio("Ya2.mp3", "release.wav", duck), new WhaleAudio("D2.mp3", "release.wav", alternate) };
         actions.Items.Add("查看额度", null, delegate { ShowQuotaNow(); });
         actions.Items.Add("刷新额度", null, delegate { ShowQuotaNow(); RefreshQuota(); RefreshLiveQuota(); });
         var copy = new ToolStripMenuItem("复制额度摘要");
@@ -1235,6 +1248,22 @@ sealed class Widget : Form
             hostPid = Native.ProcessId(host);
         }
         if (host != IntPtr.Zero && Native.ProcessId(host) != hostPid) { host = IntPtr.Zero; hostPid = 0; }
+        if (!desktop)
+        {
+            if (host == IntPtr.Zero && now >= nextHostSearch)
+            {
+                host = Native.FindCodexMainWindow();
+                hostPid = Native.ProcessId(host);
+                nextHostSearch = now + 1000;
+            }
+            if (host != IntPtr.Zero) hostDeadline = now + 3000;
+            else if (now >= hostDeadline)
+            {
+                Close();
+                return;
+            }
+            else if (!bubbleOpen && !desktopPinned) tick.Interval = 1000;
+        }
         bool activeHost = !desktop && host != IntPtr.Zero && foreground == host;
         bool onDesktop = desktop || desktopPinned;
         UpdateQuotaHotKey(quotaShortcut && !manuallyHidden && activeHost);

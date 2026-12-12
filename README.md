@@ -79,6 +79,14 @@ codex plugin add codex-quota-dragon@jishu-codex
 
 手动隐藏会暂停读取。偏好保存在当前 Windows 用户的 `%LOCALAPPDATA%\CodexQuotaWidget\preferences.json`。
 
+## 重启后显示与音效
+
+会话钩子在新建或恢复会话时启动挂件。如果想跟随 Windows 商店版 Codex 应用启动，可将源码包解压到固定位置，在仓库根目录运行 `powershell.exe -NoProfile -File .\src\Follow-Codex.ps1`。该脚本为当前用户注册任务「CodexQuotaDragon-FollowCodex」，由 Codex 应用启动事件触发。运行同一命令并在末尾加 `-Remove` 可取消。移动或删除目录前先取消任务。
+
+挂件启动后最多等待 90 秒寻找 Codex 主窗口。关闭最后一个主窗口后约 3 秒退出，最小化或切换应用时继续运行。
+
+从 1.1.1 开始，插件版和独立版都能读取当前用户的 `%LOCALAPPDATA%\CodexQuotaWidget\whale-audio`。已有原声文件的用户可把小黄鸭的 `Ya1.mp3`、`Ya2.mp3` 或第二组的 `D1.mp3`、`D2.mp3` 成对放入该目录。每组优先读取 EXE 旁边的完整文件对，缺少时读取共享目录。右键退出旧挂件再启动新版，在「声音 → 按压音效」确认。
+
 ## 更新与卸载
 
 独立运行版更新时，先从挂件右键退出，再替换 EXE。插件版可在 Codex 的插件页面管理。卸载前可先右键退出挂件，再运行以下命令。
@@ -91,6 +99,6 @@ codex plugin remove codex-quota-dragon@jishu-codex
 
 在 Windows 上运行 `powershell.exe -NoProfile -File .\src\Build.ps1`。脚本使用系统内置的 .NET Framework 编译器，并把 EXE 写入插件的 `bin` 目录。
 
-PNG 为用户提供的角色和表情。公开包的按压和松开音效为两段内置 WAV，右键「声音 → 按压音效」可查看实际加载的音源。程序只在 EXE 同目录的 `whale-audio` 子目录中成功加载完整的原声音效组后才显示原声选项。若电脑已有挂件在运行，插件启动会复用它，可先右键退出旧挂件再启动新版本。小鲸鱼项目的原音效按其素材说明管理，公开包使用本项目的内置提示音。
+PNG 为用户提供的角色和表情。公开包的按压和松开音效为两段内置 WAV。程序成功加载完整的原声音效组后才显示原声选项。小鲸鱼项目的原音效按其素材说明管理。
 
 [小鲸鱼素材说明](https://github.com/MeteorNOX/DeepSeek-Balance-Whale-Widget/blob/main/PROVENANCE.md) · [Codex 插件打包](https://developers.openai.com/plugins/build/plugins) · [Codex 额度协议](https://learn.chatgpt.com/docs/app-server#6-rate-limits-chatgpt)

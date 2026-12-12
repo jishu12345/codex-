@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "codex-quota-dragon",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "在 Windows Codex 窗口旁显示订阅额度的龙娘挂件",
   "author": { "name": "jishu12345", "url": "https://github.com/jishu12345" },
   "repository": "https://github.com/jishu12345/codex-",
